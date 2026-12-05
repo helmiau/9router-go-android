@@ -548,6 +548,31 @@ class DashboardApi(
             else -> ConnectionLiveUsage.empty()
         }
 
+    // ── Console logs ────────────────────────────────────────────────────
+
+    /**
+     * The gateway's live console-log level, or null when it did not answer.
+     *
+     * The gateway reads `LOG_LEVEL` once at init, which is why the app's own
+     * debug switch only takes effect on a restart. This route is the runtime
+     * half: `GET /api/translator/console-logs/level` answers
+     * `{"success":true,"level":…}` and `PUT` on the same path sets it without
+     * a restart. The auth is the dashboard session or the local CLI token,
+     * which [ApiClient] already sends.
+     */
+    suspend fun consoleLogLevel(): String? =
+        when (val r = api.get("/api/translator/console-logs/level")) {
+            is ApiClient.Result.Ok -> r.body.optString("level", "").ifEmpty { null }
+            else -> null
+        }
+
+    /** True when the gateway accepted the level. */
+    suspend fun setConsoleLogLevel(level: String): Boolean =
+        when (val r = api.put("/api/translator/console-logs/level", JSONObject().put("level", level))) {
+            is ApiClient.Result.Ok -> true
+            else -> false
+        }
+
     // ── Model health ────────────────────────────────────────────────────
 
     /**
