@@ -165,9 +165,19 @@ class HomeFragment : Fragment() {
      */
     private var lastAlive: Boolean? = null
     /** When the last opportunistic Tailscale probe ran; see [applyStatus]. */
-    private var lastTailscaleProbeAt = 0L
     /** The row set last drawn, so the poll does not re-inflate identical rows. */
     private var lastAddressSignature: String? = null
+
+    /**
+     * When the address card last spent its two publisher reads, and the hosts
+     * those reads were for.
+     *
+     * The poller calls [applyStatus] once a second; the publisher rows change
+     * only when a connector starts or stops, so a read per tick would be two
+     * gateway requests per second for values that are almost always identical.
+     */
+    private var lastAddressReadAt = 0L
+    private var lastAddressHosts: String? = null
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
@@ -1867,13 +1877,24 @@ class HomeFragment : Fragment() {
         // interval is 15s because both answers only change when a connector
         // starts or stops - a per-tick read would be a request per second for
         // a value that is almost always identical.
-        if (alive && SystemClock.elapsedRealtime() - lastTailscaleProbeAt > 15_000L) {
-            lastTailscaleProbeAt = SystemClock.elapsedRealtime()
-            // The publisher rows on the address card are read here, not from
-            // the tunnel card: the controls live on Settings now, and this
-            // screen reads the gateway directly so a connector the dashboard
-            // or the watchdog changed is not stale on a card that answers
-            // "where can I reach it".
+// The publisher rows on the address card are read here, not from the
+// tunnel card: the controls live on Settings now, and this screen reads
+// the gateway directly so a connector the dashboard or the watchdog
+// changed is not stale on a card that answers "where can I reach it".
+// The read is gated rather than unconditional: the poller calls this once
+// a second, and an unconditional read spends two gateway requests per
+// second for values that change when a connector starts or stops. A
+// config change inside the interval still reads, because the rows show
+// the configured host and port.
+        val hosts = listOf(
+            GatewayConfig(requireContext()).dashboardUrl().bareHost(),
+            GatewayConfig(requireContext()).reachableFromNetwork().bareHost(),
+        ).joinToString("|")
+        val configChanged = hosts != lastAddressHosts
+        lastAddressHosts = hosts
+        val nowMs = SystemClock.elapsedRealtime()
+        if (alive && shouldReadAddresses(nowMs, lastAddressReadAt, configChanged)) {
+            lastAddressReadAt = nowMs
             renderAddresses(GatewayConfig(requireContext()))
         }
         if (alive && lastAlive != true) {
@@ -1921,7 +1942,6 @@ class HomeFragment : Fragment() {
         } else {
             ""
         }
-        renderAddresses(config)
     }
     /** "3h 42m", the reference screen's own format. Days are not spelled out. */
     private fun formatUptime(ms: Long): String {
@@ -2093,6 +2113,22 @@ class HomeFragment : Fragment() {
  * compact K/M scale because the totals reach six figures and the line has to
  * fit one row next to a mask.
  */
+/**
+ * Whether the address card may spend its two publisher reads now.
+ *
+ * The poller calls [HomeFragment.applyStatus] once a second. The publisher rows
+ * change only when a connector starts or stops, so a read per tick was two
+ * gateway requests per second for values that are almost always identical —
+ * measured ~120 requests a minute on a phone with Home open. The file's own
+ * 15 s comment documented the intent; the unconditional call at the end of
+ * applyStatus made it dead. `force` covers the stopped→running edge and a
+ * config change (the rows show the configured host and port).
+ */
+internal fun shouldReadAddresses(nowMs: Long, lastReadMs: Long, force: Boolean): Boolean =
+    force || nowMs - lastReadMs >= ADDRESS_READ_INTERVAL_MS
+
+internal const val ADDRESS_READ_INTERVAL_MS = 15_000L
+
 internal fun spendLine(spend: UsageKeyRow): String {
     val tokens = spend.totals.tokens
     val shown = when {
