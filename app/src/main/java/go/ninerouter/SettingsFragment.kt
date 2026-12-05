@@ -720,6 +720,7 @@ class SettingsFragment : Fragment() {
 
         viewLifecycleOwner.lifecycleScope.launch {
             val result = InAppUpdater(requireContext()).check(current)
+            if (view == null) return@launch
             checkUpdateButton.isEnabled = true
             when (result) {
                 is UpdateCheck.UpToDate ->
@@ -791,6 +792,7 @@ class SettingsFragment : Fragment() {
         viewLifecycleOwner.lifecycleScope.launch {
             val outcome = InAppUpdater(requireContext())
                 .downloadAndInstall(update.downloadUrl, update.sha256)
+            if (view == null) return@launch
             updateStatus.text = outcome.fold(
                 onSuccess = { "Installer opened. Confirm it to finish." },
                 onFailure = { "Install failed: ${it.message}" },
@@ -819,8 +821,17 @@ class SettingsFragment : Fragment() {
             .setPositiveButton(R.string.update_action_install) { _, _ ->
                 updateBinaryButton.isEnabled = false
                 updateStatus.text = getString(R.string.update_binary_downloading, update.version)
+                val appContext = requireContext().applicationContext
                 viewLifecycleOwner.lifecycleScope.launch {
-                    val outcome = InAppUpdater(requireContext()).downloadAndStageBinary(update)
+                    // The crash this guards: downloadAndStageBinary's inner
+                    // runCatching swallows the CancellationException a destroyed
+                    // view raises, so the coroutine resumed past the rotation
+                    // and GatewayService.restart(requireContext()) threw on a
+                    // detached fragment.
+                    val outcome = InAppUpdater(appContext).downloadAndStageBinary(update)
+                    val aftermath = stagedBinaryAftermath(view != null, outcome.isSuccess)
+                    if (aftermath.restart) GatewayService.restart(appContext)
+                    if (!aftermath.draw) return@launch
                     updateBinaryButton.isEnabled = true
                     updateStatus.text = outcome.fold(
                         onSuccess = {
@@ -830,7 +841,7 @@ class SettingsFragment : Fragment() {
                         },
                         onFailure = { getString(R.string.update_binary_failed, it.message) },
                     )
-                    if (outcome.isSuccess) GatewayService.restart(requireContext())
+                    if (outcome.isSuccess) GatewayService.restart(appContext)
                 }
             }
             .setNegativeButton(R.string.update_action_later, null)
@@ -864,7 +875,9 @@ class SettingsFragment : Fragment() {
         }
         passwordStatus.text = getString(R.string.password_changing)
         viewLifecycleOwner.lifecycleScope.launch {
-            when (val result = DashboardAuthClient(requireContext()).changePassword(current, newPassword)) {
+            val result = DashboardAuthClient(requireContext()).changePassword(current, newPassword)
+            if (view == null) return@launch
+            when (result) {
                 is DashboardAuthClient.Result.Done -> {
                     passwordStatus.text = getString(R.string.password_changed)
                     // The rotation is the only moment the app learns a password
@@ -950,6 +963,7 @@ class SettingsFragment : Fragment() {
             append(getString(R.string.password_reset_cli_step_gateway))
             viewLifecycleOwner.lifecycleScope.launch {
                 val outcome = resetApi.resetPassword()
+                if (view == null) return@launch
                 when (outcome) {
                     is ApiClient.Result.Ok -> {
                         dot.setBackgroundResource(R.drawable.bg_status_dot_ok)
@@ -1476,27 +1490,32 @@ class SettingsFragment : Fragment() {
                 // Do not copy anything. An un-drained gateway means the source
                 // is still open, and a copy now is the corruption this whole
                 // path exists to prevent.
-                dataDirStatus.text = getString(R.string.data_dir_migrate_failed, "gateway still running")
+                if (view != null) {
+                    dataDirStatus.text = getString(R.string.data_dir_migrate_failed, "gateway still running")
+                }
                 if (wasRunning) GatewayService.start(context)
                 return@launch
             }
 
             val result = withContext(Dispatchers.IO) { DataDirMigrator.migrate(from, to) }
-            when (result) {
-                DataDirMigrator.Result.Moved -> {
-                    onSuccess()
-                    dataDirStatus.text = getString(R.string.data_dir_switched, label)
-                    runCatching { from.deleteRecursively() }
+            // The move is done either way; only the row redraw needs a view.
+            if (view != null) {
+                when (result) {
+                    DataDirMigrator.Result.Moved -> {
+                        onSuccess()
+                        dataDirStatus.text = getString(R.string.data_dir_switched, label)
+                        runCatching { from.deleteRecursively() }
+                    }
+                    DataDirMigrator.Result.NothingToMove -> {
+                        onSuccess()
+                        dataDirStatus.text = getString(R.string.data_dir_switched, label)
+                    }
+                    is DataDirMigrator.Result.Failed -> {
+                        dataDirStatus.text = getString(R.string.data_dir_migrate_failed, result.reason)
+                    }
                 }
-                DataDirMigrator.Result.NothingToMove -> {
-                    onSuccess()
-                    dataDirStatus.text = getString(R.string.data_dir_switched, label)
-                }
-                is DataDirMigrator.Result.Failed -> {
-                    dataDirStatus.text = getString(R.string.data_dir_migrate_failed, result.reason)
-                }
+                buildDataDirRows()
             }
-            buildDataDirRows()
             // Started again last, so the child reads the directory the data just
             // moved into. A restart through GatewayService.restart would read the
             // stored entry this screen has already rewritten.
@@ -1649,6 +1668,11 @@ class SettingsFragment : Fragment() {
                     } ?: DataDirBackup.Result.Failed("no output stream")
                 }.getOrElse { DataDirBackup.Result.Failed(it.message ?: it.javaClass.simpleName) }
             }
+            if (view == null) {
+                // The archive is written either way; only the row bookkeeping
+                // is left behind, and the row it described is gone anyway.
+                return@launch
+            }
             when (result) {
                 is DataDirBackup.Result.Exported -> {
                     dataDirStatus.text = getString(R.string.data_dir_exported)
@@ -1699,6 +1723,7 @@ class SettingsFragment : Fragment() {
                     } ?: DataDirBackup.Result.Failed("no input stream")
                 }.getOrElse { DataDirBackup.Result.Failed(it.message ?: it.javaClass.simpleName) }
             }
+            if (view == null) return@launch
             when (result) {
                 DataDirBackup.Result.Restored -> {
                     dataDirStatus.text = getString(R.string.data_dir_restored)
@@ -1769,3 +1794,19 @@ class SettingsFragment : Fragment() {
         restoringLocations = false
     }
 }
+
+/**
+ * What the staged-binary path does once the download answers.
+ *
+ * The two outcomes are independent, and that is the whole point of extracting
+ * them: the binary is staged either way, so the restart must happen whether or
+ * not the fragment's view still exists, while the drawing must not. The
+ * detached case used to reach `GatewayService.restart(requireContext())` —
+ * `downloadAndStageBinary`'s inner `runCatching` swallows the cancellation a
+ * destroyed view raises, so the coroutine resumed past the rotation and threw.
+ * A pure decision is what keeps that ordering testable without a device.
+ */
+internal data class StagedBinaryAftermath(val restart: Boolean, val draw: Boolean)
+
+internal fun stagedBinaryAftermath(attached: Boolean, staged: Boolean): StagedBinaryAftermath =
+    StagedBinaryAftermath(restart = staged, draw = attached)
