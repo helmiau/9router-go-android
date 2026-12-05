@@ -69,7 +69,28 @@ class ModelHealthSection(
         resetAll.setOnClickListener { resetAll() }
         empty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
         rows.forEach { row ->
-            list.addView(rowView(row, failures = health.failures[row.label] ?: 0))
+            list.addView(rowView(row, failures = failureCount(health, row)))
+        }
+    }
+
+    companion object {
+        /**
+         * The failure count for one breaker row, keyed the way the gateway
+         * writes it.
+         *
+         * The gateway's failures map is keyed by `failureKey` — **both parts
+         * lowercased** (`internal/modelhealth/config.go:214`) — while the row's
+         * label is the pair verbatim off the wire. A pair carrying any uppercase
+         * character (`OpenAI`, `GLM-4.6`, a case-spelled `gemini-2.5-pro`)
+         * therefore never matched, and the "N failures" line silently read
+         * nothing while the audit and the breaker state still worked — which is
+         * why this read as "the gateway reports no failures" rather than as a
+         * bug. The verbatim label stays as a second lookup so a gateway that
+         * ever wrote the raw pair is still answered.
+         */
+        internal fun failureCount(health: ModelHealth, row: ModelBreakerRow): Int {
+            val key = row.provider.lowercase() + "/" + row.model.lowercase()
+            return health.failures[key] ?: health.failures[row.label] ?: 0
         }
     }
 
