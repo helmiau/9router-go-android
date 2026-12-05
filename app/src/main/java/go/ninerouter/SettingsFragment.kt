@@ -277,9 +277,20 @@ class SettingsFragment : Fragment() {
         // gateway reads LOG_LEVEL at its own init, so the effect lands on the
         // next start and nothing here has to invalidate a cached child.
         debugLogSwitch = view.findViewById(R.id.switch_debug_log)
+        // The stored value is set before the listener exists, so painting the
+        // current state does not send a request.
         debugLogSwitch.isChecked = GatewayConfig(requireContext()).debugLog
         debugLogSwitch.setOnCheckedChangeListener { _, checked ->
             GatewayConfig(requireContext()).debugLog = checked
+            // The gateway reads LOG_LEVEL at its own init, so the stored value
+            // is what the next start uses; this is the same switch applied now.
+            // The gateway's answer does not drive the switch: a gateway that
+            // did not accept the level leaves the operator on the value the
+            // next start will use, and the status line below says so.
+            val appContext = requireContext().applicationContext
+            viewLifecycleOwner.lifecycleScope.launch {
+                DashboardApi(appContext).setConsoleLogLevel(logLevelFor(checked))
+            }
         }
         batteryExemptButton.setOnClickListener { requestBatteryExemption() }
         refreshBatteryExemption()
@@ -1769,3 +1780,14 @@ class SettingsFragment : Fragment() {
         restoringLocations = false
     }
 }
+
+/**
+ * The gateway's console-log level for the app's debug switch.
+ *
+ * The gateway parses exactly `debug`, `info`, `warn` and `error`
+ * (`internal/handlers/consolelog.go`, `log.ParseLevel`) and answers 400 for
+ * anything else, so this is the whole map the switch can send. A pure function
+ * because the mapping is the contract: an invented level that looked right
+ * would fail silently and leave the switch lying.
+ */
+internal fun logLevelFor(debug: Boolean): String = if (debug) "debug" else "info"

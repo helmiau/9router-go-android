@@ -303,7 +303,7 @@
     <string name="field_start_on_boot">Start the gateway when the device starts</string>
     <string name="start_on_boot_hint">1. Runs the gateway in the background after a restart, without opening the app.\n2. Android delivers the boot broadcast only to an app opened at least once, so this takes effect from the first boot after you open the app.</string>
     <string name="field_debug_log">Gateway debug logging</string>
-    <string name="debug_log_hint">1. Writes the gateway\'s own debug lines, including the reason a tunnel failed — a hostname that did not resolve, or a health request that did not answer.\n2. Costs volume, and takes effect on the next gateway start rather than on this switch.</string>
+    <string name="debug_log_hint">1. Writes the gateway\'s own debug lines, including the reason a tunnel failed — a hostname that did not resolve, or a health request that did not answer.\n2. Costs volume, and applies to the running gateway immediately as well as to the next start.</string>
     <!--
         The notification permission's own copy. Asked on a cold open, before
         anything depends on it, and the rationale is shown only after a first
